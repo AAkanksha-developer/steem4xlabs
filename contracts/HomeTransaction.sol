@@ -1,9 +1,10 @@
-pragma solidity >=0.4.25 <0.6.0;
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
 
 contract HomeTransaction {
-    // Constants
-    uint constant timeBetweenDepositAndFinalization = 5 minutes;
-    uint constant depositPercentage = 10;
+
+    uint public constant TIME_BETWEEN_DEPOSIT_AND_FINALIZATION = 5 minutes;
+    uint public constant DEPOSIT_PERCENTAGE = 10;
 
     enum ContractState {
         WaitingSellerSignature,
@@ -11,76 +12,90 @@ contract HomeTransaction {
         WaitingRealtorReview,
         WaitingFinalization,
         Finalized,
-        Rejected }
-    ContractState public contractState = ContractState.WaitingSellerSignature;
+        Rejected
+    }
 
+    ContractState public contractState;
 
-    // Roles acting on contract
     address payable public realtor;
     address payable public seller;
     address payable public buyer;
 
-    // Contract details
     string public homeAddress;
     string public zip;
     string public city;
     uint public realtorFee;
     uint public price;
 
-    // Set when buyer signs and pays deposit
     uint public deposit;
     uint public finalizeDeadline;
 
-    // Set when realtor reviews closing conditions
     enum ClosingConditionsReview { Pending, Accepted, Rejected }
-    ClosingConditionsReview closingConditionsReview = ClosingConditionsReview.Pending;
+    ClosingConditionsReview public closingConditionsReview;
+
+    // Events
+    event SellerSigned();
+    event BuyerSigned(uint depositAmount);
+    event RealtorReviewed(bool accepted);
+    event TransactionFinalized();
+    event TransactionRejected();
 
     constructor(
-        string memory _address,
+        string memory _homeAddress,
         string memory _zip,
         string memory _city,
         uint _realtorFee,
         uint _price,
         address payable _realtor,
         address payable _seller,
-        address payable _buyer) public {
-        require(_price >= _realtorFee, "Price needs to be more than realtor fee!");
+        address payable _buyer
+    ) {
+        require(_price > 0, "Invalid price");
+        require(_price >= _realtorFee, "Realtor fee too high");
+        require(_seller != address(0) && _buyer != address(0), "Invalid address");
 
         realtor = _realtor;
         seller = _seller;
         buyer = _buyer;
-        homeAddress = _address;
+
+        homeAddress = _homeAddress;
         zip = _zip;
         city = _city;
+
         price = _price;
         realtorFee = _realtorFee;
+
+        contractState = ContractState.WaitingSellerSignature;
+        closingConditionsReview = ClosingConditionsReview.Pending;
     }
 
-    function sellerSignContract() public payable {
-        require(seller == msg.sender, "Only seller can sign contract");
-
-        require(contractState == ContractState.WaitingSellerSignature, "Wrong contract state");
+    function sellerSignContract() external {
+        require(msg.sender == seller, "Only seller");
+        require(contractState == ContractState.WaitingSellerSignature, "Invalid state");
 
         contractState = ContractState.WaitingBuyerSignature;
+
+        emit SellerSigned();
     }
 
-    function buyerSignContractAndPayDeposit() public payable {
-        require(buyer == msg.sender, "Only buyer can sign contract");
+    function buyerSignContractAndPayDeposit() external payable {
+        require(msg.sender == buyer, "Only buyer");
+        require(contractState == ContractState.WaitingBuyerSignature, "Invalid state");
 
-        require(contractState == ContractState.WaitingBuyerSignature, "Wrong contract state");
+        uint minDeposit = (price * DEPOSIT_PERCENTAGE) / 100;
+        require(msg.value >= minDeposit && msg.value <= price, "Invalid deposit");
 
-        require(msg.value >= price*depositPercentage/100 && msg.value <= price, "Buyer needs to deposit between 10% and 100% to sign contract");
+        deposit = msg.value;
+        finalizeDeadline = block.timestamp + TIME_BETWEEN_DEPOSIT_AND_FINALIZATION;
 
         contractState = ContractState.WaitingRealtorReview;
 
-        deposit = msg.value;
-        finalizeDeadline = now + timeBetweenDepositAndFinalization;
+        emit BuyerSigned(msg.value);
     }
 
-    function realtorReviewedClosingConditions(bool accepted) public {
-        require(realtor == msg.sender, "Only realtor can review closing conditions");
-
-        require(contractState == ContractState.WaitingRealtorReview, "Wrong contract state");
+    function realtorReviewedClosingConditions(bool accepted) external {
+        require(msg.sender == realtor, "Only realtor");
+        require(contractState == ContractState.WaitingRealtorReview, "Invalid state");
 
         if (accepted) {
             closingConditionsReview = ClosingConditionsReview.Accepted;
@@ -89,31 +104,44 @@ contract HomeTransaction {
             closingConditionsReview = ClosingConditionsReview.Rejected;
             contractState = ContractState.Rejected;
 
-            buyer.transfer(deposit);
+            payable(buyer).transfer(deposit);
+            deposit = 0;
         }
+
+        emit RealtorReviewed(accepted);
     }
 
-    function buyerFinalizeTransaction() public payable {
-        require(buyer == msg.sender, "Only buyer can finalize transaction");
+    function buyerFinalizeTransaction() external payable {
+        require(msg.sender == buyer, "Only buyer");
+        require(contractState == ContractState.WaitingFinalization, "Invalid state");
 
-        require(contractState == ContractState.WaitingFinalization, "Wrong contract state");
-
-        require(msg.value + deposit == price, "Buyer needs to pay the rest of the cost to finalize transaction");
+        require(block.timestamp <= finalizeDeadline, "Deadline passed");
+        require(deposit > 0, "No deposit");
+        require(deposit + msg.value == price, "Incorrect payment");
 
         contractState = ContractState.Finalized;
 
-        seller.transfer(price-realtorFee);
+        seller.transfer(price - realtorFee);
         realtor.transfer(realtorFee);
+
+        deposit = 0;
+
+        emit TransactionFinalized();
     }
 
-    function anyWithdrawFromTransaction() public {
-        require(buyer == msg.sender || finalizeDeadline <= now, "Only buyer can withdraw before transaction deadline");
-
-        require(contractState == ContractState.WaitingFinalization, "Wrong contract state");
+    function withdrawAfterDeadline() external {
+        require(contractState == ContractState.WaitingFinalization, "Invalid state");
+        require(block.timestamp > finalizeDeadline, "Deadline not passed");
 
         contractState = ContractState.Rejected;
 
-        seller.transfer(deposit-realtorFee);
-        realtor.transfer(realtorFee);
+        payable(buyer).transfer(deposit);
+        deposit = 0;
+
+        emit TransactionRejected();
+    }
+
+    receive() external payable {
+        revert("Direct payments not allowed");
     }
 }

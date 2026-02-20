@@ -1,41 +1,48 @@
-pragma solidity >=0.4.25 <0.6.0;
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
 
 import "./HomeTransaction.sol";
 
 contract Factory {
-  HomeTransaction[] contracts;
 
-  function create(
-        string memory _address,
+    HomeTransaction[] public contracts;
+
+    event ContractCreated(address contractAddress);
+
+    function create(
+        string memory _homeAddress,
         string memory _zip,
         string memory _city,
         uint _realtorFee,
         uint _price,
         address payable _seller,
-        address payable _buyer) public returns(HomeTransaction homeTransaction)  {
-    homeTransaction = new HomeTransaction(
-      _address,
-      _zip,
-      _city,
-      _realtorFee,
-      _price,
-      msg.sender,
-      _seller,
-      _buyer);
-    contracts.push(homeTransaction);
-  }
+        address payable _buyer
+    ) external returns (address) {
 
-  function getInstance(uint index) public view returns (HomeTransaction instance) {
-    require(index < contracts.length, "index out of range");
+        HomeTransaction homeTransaction = new HomeTransaction(
+            _homeAddress,
+            _zip,
+            _city,
+            _realtorFee,
+            _price,
+            payable(msg.sender), // Realtor
+            _seller,
+            _buyer
+        );
 
-    instance = contracts[index];
-  }
+        contracts.push(homeTransaction);
 
-  function getInstances() public view returns (HomeTransaction[] memory instances) {
-    instances = contracts;
-  }
+        emit ContractCreated(address(homeTransaction));
 
-  function getInstanceCount() public view returns (uint count) {
-    count = contracts.length;
-  }
+        return address(homeTransaction);
+    }
+
+    function getInstance(uint index) external view returns (address) {
+        require(index < contracts.length, "Index out of range");
+        return address(contracts[index]);
+    }
+
+    function getInstanceCount() external view returns (uint) {
+        return contracts.length;
+    }
 }
